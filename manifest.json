@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Letterboxd Better",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Displays movie runtimes on Letterboxd film posters and automatically sorts profile Films pages by newest added.",
   "icons": {
     "16": "icons/icon-16.png",
@@ -50,12 +50,15 @@
   "browser_specific_settings": {
     "gecko": {
       "id": "letterboxd-better@suryukan.github.io",
-      "strict_min_version": "109.0",
+      "strict_min_version": "140.0",
       "data_collection_permissions": {
         "required": [
           "none"
         ]
       }
+    },
+    "gecko_android": {
+      "strict_min_version": "142.0"
     }
   }
 }
