@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Letterboxd Better</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="popup">
+      <header class="popup-header">
+        <img src="icons/icon-48.png" alt="" width="24" height="24" class="popup-icon" />
+        <h1 class="popup-title">Letterboxd Better</h1>
+      </header>
+
+      <section class="toggle-list" aria-label="Features">
+        <label class="toggle-row" for="toggle-show-runtime">
+          <span class="toggle-copy">
+            <span id="label-show-runtime" class="toggle-name">Poster runtimes</span>
+            <span id="desc-show-runtime" class="toggle-desc">Shows film duration in bottom-right corner</span>
+          </span>
+          <input id="toggle-show-runtime" type="checkbox" role="switch" class="switch-input" checked />
+          <span class="switch-track" aria-hidden="true"></span>
+        </label>
+
+        <label class="toggle-row" for="toggle-auto-sort">
+          <span class="toggle-copy">
+            <span id="label-auto-sort" class="toggle-name">Auto-sort profile films</span>
+            <span id="desc-auto-sort" class="toggle-desc">Sorts profile Films by newest added</span>
+          </span>
+          <input id="toggle-auto-sort" type="checkbox" role="switch" class="switch-input" checked />
+          <span class="switch-track" aria-hidden="true"></span>
+        </label>
+      </section>
+    </main>
+
+    <script src="src/storage.js"></script>
+    <script src="src/runtime-core.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>

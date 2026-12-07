@@ -1,0 +1,61 @@
+{
+  "manifest_version": 3,
+  "name": "Letterboxd Better",
+  "version": "1.0.0",
+  "description": "Displays movie runtimes on Letterboxd film posters and automatically sorts profile Films pages by newest added.",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "permissions": [
+    "storage"
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Letterboxd Better",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://letterboxd.com/*"
+      ],
+      "js": [
+        "src/storage.js",
+        "src/sort-logic.js",
+        "src/content-sort.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://letterboxd.com/*"
+      ],
+      "js": [
+        "src/storage.js",
+        "src/runtime-core.js",
+        "src/content-runtime.js"
+      ],
+      "css": [
+        "src/styles.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "letterboxd-better@suryukan.github.io",
+      "strict_min_version": "109.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
+    }
+  }
+}
