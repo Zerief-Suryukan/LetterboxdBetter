@@ -7,8 +7,8 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const DEFAULT_MAX_CONCURRENT = 2;
-  const DEFAULT_MIN_INTERVAL_MS = 180;
+  const DEFAULT_MAX_CONCURRENT = 12;
+  const DEFAULT_MIN_INTERVAL_MS = 90;
   const DEFAULT_MAX_RETRIES = 3;
   const DEFAULT_RETRY_BASE_MS = 1200;
   const BADGE_CLASS = 'lb-better-runtime-badge';
