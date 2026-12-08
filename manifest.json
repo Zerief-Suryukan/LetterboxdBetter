@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Letterboxd Better",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Displays movie runtimes on Letterboxd film posters and automatically sorts profile Films pages by newest added.",
   "icons": {
     "16": "icons/icon-16.png",

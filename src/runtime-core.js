@@ -7,7 +7,10 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const DEFAULT_MAX_CONCURRENT = 4;
+  const DEFAULT_MAX_CONCURRENT = 2;
+  const DEFAULT_MIN_INTERVAL_MS = 180;
+  const DEFAULT_MAX_RETRIES = 3;
+  const DEFAULT_RETRY_BASE_MS = 1200;
   const BADGE_CLASS = 'lb-better-runtime-badge';
   const HOST_CLASS = 'lb-better-poster-host';
 
@@ -19,18 +22,14 @@
         const uiLang = targetEnv.browser.i18n.getUILanguage();
         if (uiLang) return uiLang;
       }
-    } catch {
-      // Fallback to navigator.language below
-    }
+    } catch {}
 
     try {
       if (targetEnv.chrome && targetEnv.chrome.i18n && typeof targetEnv.chrome.i18n.getUILanguage === 'function') {
         const uiLang = targetEnv.chrome.i18n.getUILanguage();
         if (uiLang) return uiLang;
       }
-    } catch {
-      // Fallback to navigator.language below
-    }
+    } catch {}
 
     if (targetEnv.navigator) {
       if (targetEnv.navigator.language) {
@@ -91,11 +90,32 @@
     return Math.round(raw);
   }
 
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  function parseRetryAfterMs(response) {
+    if (!response || !response.headers || typeof response.headers.get !== 'function') {
+      return null;
+    }
+    const raw = response.headers.get('Retry-After');
+    if (!raw) return null;
+    const seconds = Number(raw);
+    if (Number.isFinite(seconds) && seconds > 0) {
+      return Math.min(seconds * 1000, 15000);
+    }
+    return null;
+  }
+
   function createRuntimeFetcher(options) {
     const {
       fetchImpl,
       cache,
       maxConcurrent = DEFAULT_MAX_CONCURRENT,
+      minIntervalMs = DEFAULT_MIN_INTERVAL_MS,
+      maxRetries = DEFAULT_MAX_RETRIES,
+      retryBaseMs = DEFAULT_RETRY_BASE_MS,
+      now = () => Date.now(),
       logger = console,
     } = options || {};
 
@@ -106,11 +126,32 @@
     const inFlight = new Map();
     const queue = [];
     let activeCount = 0;
+    let lastDispatchAt = 0;
+    let cooldownUntil = 0;
+    let currentMinIntervalMs = minIntervalMs;
+    let drainTimer = null;
+
+    function scheduleDrain(delayMs) {
+      if (drainTimer !== null) return;
+      drainTimer = setTimeout(() => {
+        drainTimer = null;
+        drainQueue();
+      }, Math.max(0, delayMs));
+    }
 
     function drainQueue() {
       while (activeCount < maxConcurrent && queue.length > 0) {
+        const currentTime = now();
+        const nextAllowedAt = Math.max(cooldownUntil, lastDispatchAt + currentMinIntervalMs);
+        if (currentTime < nextAllowedAt) {
+          scheduleDrain(nextAllowedAt - currentTime);
+          return;
+        }
+
         const next = queue.shift();
+        lastDispatchAt = now();
         activeCount += 1;
+
         Promise.resolve()
           .then(next.task)
           .then(next.resolve, next.reject)
@@ -128,7 +169,21 @@
       });
     }
 
-    async function fetchAndParse(endpointUrl, endpointKey) {
+    function setGlobalCooldown(waitMs) {
+      const target = now() + waitMs;
+      if (target > cooldownUntil) {
+        cooldownUntil = target;
+      }
+      if (currentMinIntervalMs > 0 || minIntervalMs === 0) {
+        currentMinIntervalMs = Math.min(800, Math.max(currentMinIntervalMs, minIntervalMs) + 150);
+      }
+    }
+
+    async function fetchAndParse(endpointUrl, endpointKey, attempt = 0) {
+      if (now() < cooldownUntil) {
+        await sleep(cooldownUntil - now());
+      }
+
       let response;
       try {
         response = await fetchImpl(endpointUrl, {
@@ -138,10 +193,26 @@
           },
         });
       } catch (err) {
+        if (attempt < maxRetries) {
+          const waitMs = retryBaseMs * Math.pow(2, attempt);
+          await sleep(waitMs);
+          return fetchAndParse(endpointUrl, endpointKey, attempt + 1);
+        }
         if (logger && typeof logger.warn === 'function') {
           logger.warn('[Letterboxd Better] Network error fetching runtime:', endpointKey, err);
         }
-        return null;
+        return { ok: false, runTime: null };
+      }
+
+      if (response && (response.status === 429 || response.status === 503)) {
+        const retryAfter = parseRetryAfterMs(response);
+        const waitMs = retryAfter || retryBaseMs * Math.pow(2, attempt);
+        setGlobalCooldown(waitMs);
+
+        if (attempt < maxRetries) {
+          await sleep(waitMs);
+          return fetchAndParse(endpointUrl, endpointKey, attempt + 1);
+        }
       }
 
       if (!response || !response.ok) {
@@ -152,7 +223,7 @@
             endpointKey
           );
         }
-        return null;
+        return { ok: false, runTime: null };
       }
 
       let payload;
@@ -162,21 +233,21 @@
         if (logger && typeof logger.warn === 'function') {
           logger.warn('[Letterboxd Better] Failed to parse runtime JSON:', endpointKey, err);
         }
-        return null;
+        return { ok: false, runTime: null };
       }
 
       const runTime = extractRuntimeFromPayload(payload);
       if (cache && typeof cache.set === 'function') {
         await cache.set(endpointKey, runTime);
       }
-      return runTime;
+      return { ok: true, runTime };
     }
 
-    async function getRuntime(endpointUrl, endpointKey) {
+    async function getRuntimeResult(endpointUrl, endpointKey) {
       if (cache && typeof cache.get === 'function') {
         const cached = await cache.get(endpointKey);
         if (cached && cached.hit) {
-          return cached.runTime;
+          return { ok: true, runTime: cached.runTime };
         }
       }
 
@@ -184,7 +255,7 @@
         return inFlight.get(endpointKey);
       }
 
-      const requestPromise = schedule(() => fetchAndParse(endpointUrl, endpointKey)).finally(() => {
+      const requestPromise = schedule(() => fetchAndParse(endpointUrl, endpointKey, 0)).finally(() => {
         inFlight.delete(endpointKey);
       });
 
@@ -192,8 +263,14 @@
       return requestPromise;
     }
 
+    async function getRuntime(endpointUrl, endpointKey) {
+      const res = await getRuntimeResult(endpointUrl, endpointKey);
+      return res ? res.runTime : null;
+    }
+
     return {
       getRuntime,
+      getRuntimeResult,
       getActiveCount: () => activeCount,
       getQueueLength: () => queue.length,
     };
@@ -205,11 +282,10 @@
       win,
       fetcher,
       getLanguage = () => getBrowserUILanguage(win),
-      rootMargin = '250px 0px',
+      rootMargin = '150px 0px',
     } = options || {};
 
     const trackedCards = new WeakMap();
-    const pendingElementMap = new WeakMap();
     let intersectionObserver = null;
     let mutationObserver = null;
     let destroyed = false;
@@ -223,6 +299,12 @@
         return cardEl.querySelector('.film-poster, .poster') || cardEl;
       }
       return cardEl;
+    }
+
+    function hasBadge(cardEl) {
+      const host = findPosterHost(cardEl);
+      if (!host || typeof host.querySelector !== 'function') return false;
+      return Boolean(host.querySelector(`.${BADGE_CLASS}`));
     }
 
     function ensureBadge(cardEl, text) {
@@ -266,22 +348,33 @@
 
       const status = cardEl.getAttribute('data-lb-better-status');
       const lastEndpoint = cardEl.getAttribute('data-lb-better-endpoint');
-      if (
-        (status === 'loading' || status === 'done' || status === 'no-runtime') &&
-        lastEndpoint === normalized.key
-      ) {
-        return;
+      if (lastEndpoint === normalized.key) {
+        if (status === 'loading' || status === 'no-runtime') {
+          return;
+        }
+        if (status === 'done' && hasBadge(cardEl)) {
+          return;
+        }
       }
 
       cardEl.setAttribute('data-lb-better-status', 'loading');
       cardEl.setAttribute('data-lb-better-endpoint', normalized.key);
 
-      const runTime = await fetcher.getRuntime(normalized.url, normalized.key);
+      const result =
+        typeof fetcher.getRuntimeResult === 'function'
+          ? await fetcher.getRuntimeResult(normalized.url, normalized.key)
+          : { ok: true, runTime: await fetcher.getRuntime(normalized.url, normalized.key) };
+
       if (destroyed) return;
       if (cardEl.isConnected === false) return;
       if (cardEl.getAttribute('data-details-endpoint') !== rawEndpoint) return;
 
-      const label = formatRuntime(runTime, getLanguage());
+      if (!result || !result.ok) {
+        cardEl.setAttribute('data-lb-better-status', 'error');
+        return;
+      }
+
+      const label = formatRuntime(result.runTime, getLanguage());
       if (!label) {
         cardEl.setAttribute('data-lb-better-status', 'no-runtime');
         return;
@@ -298,13 +391,16 @@
       if (!rawEndpoint) return;
 
       if (trackedCards.get(cardEl) === rawEndpoint) {
+        if (cardEl.getAttribute('data-lb-better-status') === 'done' && !hasBadge(cardEl)) {
+          processCard(cardEl);
+        }
         return;
       }
+
       trackedCards.set(cardEl, rawEndpoint);
       cardEl.setAttribute('data-lb-better-status', 'queued');
 
       if (intersectionObserver) {
-        pendingElementMap.set(cardEl, rawEndpoint);
         intersectionObserver.observe(cardEl);
       } else {
         processCard(cardEl);
@@ -333,6 +429,17 @@
       return false;
     }
 
+    function findAncestorCard(node) {
+      let cur = node;
+      while (cur && cur.nodeType === 1) {
+        if (typeof cur.getAttribute === 'function' && cur.getAttribute('data-details-endpoint')) {
+          return cur;
+        }
+        cur = cur.parentNode;
+      }
+      return null;
+    }
+
     function start() {
       if (typeof win.IntersectionObserver === 'function') {
         intersectionObserver = new win.IntersectionObserver(
@@ -343,11 +450,10 @@
               }
               const cardEl = entry.target;
               intersectionObserver.unobserve(cardEl);
-              pendingElementMap.delete(cardEl);
               processCard(cardEl);
             }
           },
-          { rootMargin, threshold: 0.01 }
+          { rootMargin, threshold: 0 }
         );
       }
 
@@ -368,6 +474,10 @@
                   continue;
                 }
                 scan(node);
+                const ancestorCard = findAncestorCard(node);
+                if (ancestorCard) {
+                  observeCard(ancestorCard);
+                }
               }
             }
           }
@@ -404,6 +514,9 @@
 
   return {
     DEFAULT_MAX_CONCURRENT,
+    DEFAULT_MIN_INTERVAL_MS,
+    DEFAULT_MAX_RETRIES,
+    DEFAULT_RETRY_BASE_MS,
     BADGE_CLASS,
     HOST_CLASS,
     getBrowserUILanguage,
